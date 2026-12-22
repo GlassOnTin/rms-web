@@ -209,6 +209,56 @@ _STAR_RX = re.compile(r"^(\d{4})/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d).*?Detected s
 _MET_RX = re.compile(r"^(\d{4})/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d).*?FF_\S+\.fits detected meteors: (\d+)")
 
 
+def read_session_detections(data_dir, cur_night, state_dir=None):
+    """Count candidate meteor detections already logged in the current capture session
+    `cur_night` so `safe_cloudy_night` avoids splitting an active night that already
+    captured meteors."""
+    if not cur_night:
+        return 0
+    best = 0
+    if state_dir:
+        tp = os.path.join(state_dir, "tonight.json")
+        if os.path.isfile(tp):
+            try:
+                tj = json.load(open(tp))
+                if tj.get("dir") == cur_night:
+                    best = max(best, int(tj.get("det_blocks") or len(tj.get("det_ffs") or [])))
+            except Exception:
+                pass
+    m_sess = re.search(r"_(\d{8})_(\d{6})_", cur_night)
+    if not m_sess:
+        return best
+    try:
+        sess_start = datetime.datetime.strptime(m_sess.group(1) + m_sess.group(2), "%Y%m%d%H%M%S") - datetime.timedelta(seconds=60)
+    except ValueError:
+        return best
+    logs_dir = os.path.join(data_dir, "logs")
+    if os.path.isdir(logs_dir):
+        log_files = sorted(
+            (os.path.join(logs_dir, f) for f in os.listdir(logs_dir)
+             if f.startswith("log_") and f.endswith(".log")),
+            key=os.path.getmtime,
+        )[-2:]
+        log_met = 0
+        for lf in log_files:
+            try:
+                with open(lf, encoding="utf-8", errors="replace") as fh:
+                    for ln in fh:
+                        if "detected meteors:" in ln and not ln.rstrip().endswith("detected meteors: 0"):
+                            m = _MET_RX.match(ln)
+                            if m:
+                                try:
+                                    dt = datetime.datetime(*(int(x) for x in m.groups()[:6]))
+                                    if dt >= sess_start and int(m.group(7)) > 0:
+                                        log_met += 1
+                                except ValueError:
+                                    pass
+            except OSError:
+                continue
+        best = max(best, log_met)
+    return best
+
+
 def read_recent_sky_telemetry(data_dir, utc_now, lookback_min=20, state_dir=None):
     """Read star-extraction & meteor counts from recent RMS logs over `lookback_min` minutes,
     plus optional `wx_wrf.json` cloud cover."""
@@ -345,6 +395,7 @@ def evaluate_safety_gate(data_dir, lat, lon, utc_now=None, now_ts=None,
         med_st = sky["median_stars_20m"]
         max_3 = sky["max_stars_last3"]
         met_5m = sky["recent_meteors_5m"]
+        sess_met = read_session_detections(data_dir, cur_night, state_dir=state_dir)
         if ff_cnt_20m < CLOUDY_MIN_SAMPLES or n_samp < CLOUDY_MIN_SAMPLES or med_st is None:
             return {
                 "allow": False,
@@ -353,8 +404,22 @@ def evaluate_safety_gate(data_dir, lat, lon, utc_now=None, now_ts=None,
                 "solar_elev_deg": sun_el,
                 "newest_ff_age_s": round(ff_age_s, 1),
                 "recent_ff_count_20m": ff_cnt_20m,
+                "session_meteors": sess_met,
                 **sky,
                 "reason": f"deferred: capture warming up ({ff_cnt_20m} FFs / {n_samp} star readings in last 20m)",
+            }
+        if sess_met > 0:
+            return {
+                "allow": False,
+                "window": "deferred",
+                "sky_state": "cloudy_night" if med_st <= CLOUDY_MAX_STARS else "clear_night",
+                "solar_elev_deg": sun_el,
+                "newest_ff_age_s": round(ff_age_s, 1),
+                "recent_ff_count_20m": ff_cnt_20m,
+                "session_meteors": sess_met,
+                **sky,
+                "reason": (f"deferred: session {cur_night} already recorded {sess_met} candidate "
+                           f"meteor block(s); wait until daytime to avoid splitting night"),
             }
         if med_st <= CLOUDY_MAX_STARS and max_3 <= CLOUDY_MAX_STARS and met_5m == 0:
             wx_note = f", wx cloud {sky['wx_cloud_pct']}%" if sky.get("wx_cloud_pct") is not None else ""

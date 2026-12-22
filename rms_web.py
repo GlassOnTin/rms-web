@@ -1253,6 +1253,121 @@ input.sinp{{background:#0d1220;color:#eaf0fa;border:1px solid #2f4a63;border-rad
 <a href="http://{host}:8889/cam1" target=_blank>● live view</a>
 </header><main>{body}</main></body></html>"""
 
+
+def render_scorecard_html(d):
+    """Render /scorecard HTML body from scorecard.json data, including GMN live verification."""
+    us = d.get("our_count")
+    us_str = "—" if us is None else str(us)
+    code = d.get("our_code") or "?"
+    wb = d.get("gmn_weblog") if isinstance(d.get("gmn_weblog"), dict) else {}
+    wb_live = wb.get("live")
+    wb_status = wb.get("http_status")
+    wb_url = wb.get("url") or ""
+    wb_nights = wb.get("nights")
+    wb_latest = wb.get("latest_date") or "—"
+    if wb_live is True:
+        wb_val = f"<span style='color:#2f9e44'>Live</span> · {wb_nights if wb_nights is not None else '?'} nights"
+        wb_sub = f"latest on GMN: {html.escape(wb_latest)}"
+        if wb_url:
+            wb_sub = f"<a href='{html.escape(wb_url)}' target=_blank>{wb_sub} ↗</a>"
+        if d.get("weblog_stale"):
+            wb_sub += " (cached)"
+        wb_border = "#2f9e44"
+    elif wb_status == 404:
+        wb_val = "<span style='color:#e8590c'>HTTP 404</span>"
+        wb_sub = f"<a href='{html.escape(wb_url)}' target=_blank>weblog not listed</a>" if wb_url else "weblog not listed"
+        wb_border = "#e8590c"
+    elif wb:
+        wb_val = html.escape(wb.get("error") or "unavailable")
+        wb_sub = "weblog check"
+        wb_border = "#7c879b"
+    else:
+        wb_val = "—"
+        wb_sub = "weblog not checked"
+        wb_border = "#1e2740"
+
+    traj_y = d.get("our_traj_yesterday")
+    traj_m = d.get("our_traj_month")
+    mon_lbl = d.get("month_label") or "month"
+    traj_val = "—" if traj_m is None else f"{traj_m}"
+    traj_sub = f"GMN trajectories ({html.escape(mon_lbl)})"
+    if traj_y is not None:
+        traj_sub += f" · {traj_y} yesterday"
+    if d.get("monthly_stale"):
+        traj_sub += " (cached)"
+
+    rows = ""
+    for n in d.get("neighbours", []):
+        rows += (f"<tr><td><a href='{html.escape(n['url'])}' target=_blank><b>{html.escape(n['code'])}</b></a></td>"
+                 f"<td>{n['dist']:.0f} km</td><td><b>{n['count']}</b></td></tr>")
+
+    verdict = ""
+    if wb_status == 404:
+        verdict += (
+            f"<p style='color:#e8590c'><b>Not activated on GMN weblog (HTTP 404)</b> — uploads from "
+            f"{html.escape(code)} are not yet enabled in the GMN server pipeline or trajectory solver.</p>"
+        )
+    elif wb_live is True:
+        if wb.get("matches_local"):
+            wb_sync_note = f"latest night ({html.escape(d.get('our_dir') or '')}) matches GMN"
+        else:
+            wb_sync_note = f"latest on GMN is {html.escape(wb_latest)}"
+        verdict += (
+            f"<p style='color:#2f9e44'><b>Verified on GMN</b> — {wb_sync_note}; "
+            f"{'0' if traj_m is None else traj_m} solved multi-station trajectories in {html.escape(mon_lbl)}.</p>"
+        )
+    if us == 0 and d.get("near_within_100", 0) > 0:
+        verdict += ("<p style='color:#e8590c'><b>Sensitivity gap</b> — your neighbours caught meteors you "
+                    "missed under the same sky. Tuning (gain / detection threshold / calibration) is the lever.</p>")
+    elif us and us > 0:
+        verdict += "<p style='color:#2f9e44'><b>On the board</b> — local night has confirmed detections. 🌠</p>"
+
+    traj_sec = ""
+    recent_traj = d.get("our_traj_recent") or []
+    if recent_traj:
+        trows = ""
+        for t in recent_traj:
+            trows += (
+                f"<tr><td>{html.escape(str(t.get('utc') or ''))}</td>"
+                f"<td><b>{html.escape(str(t.get('shower') or ''))}</b></td>"
+                f"<td>{html.escape(str(t.get('abs_mag') or ''))}</td>"
+                f"<td>{t.get('num_stat', '')} ({html.escape(str(t.get('stations') or ''))})</td>"
+                f"<td class=muted>{html.escape(str(t.get('uid') or ''))}</td></tr>"
+            )
+        traj_sec = (
+            f"<h3>Recent GMN solved trajectories for {html.escape(code)}</h3>"
+            f"<table class=stbl style='margin-bottom:14px'>"
+            f"<tr><th>UTC</th><th>shower</th><th>peak abs mag</th><th>stations</th><th>trajectory</th></tr>"
+            f"{trows}</table>"
+        )
+
+    return (
+        f"<h2>You vs your neighbours <span class=muted style='font-size:13px'>· night of "
+        f"{html.escape(d.get('our_date') or '?')}</span></h2>"
+        f"<div style='display:flex;gap:16px;flex-wrap:wrap;margin:10px 0'>"
+        f"<div class=card style='border-color:#e23b3b'><b style='font-size:22px'>{us_str}</b><br>"
+        f"<span class=muted>you ({html.escape(code)})</span></div>"
+        f"<div class=card style='border-color:{wb_border}'><b style='font-size:20px'>{wb_val}</b><br>"
+        f"<span class=muted>{wb_sub}</span></div>"
+        f"<div class=card><b style='font-size:22px'>{traj_val}</b><br>"
+        f"<span class=muted>{traj_sub}</span></div>"
+        f"<div class=card><b style='font-size:22px'>{d.get('near_within_50',0)}</b><br>"
+        f"<span class=muted>neighbours &le;50 km</span></div>"
+        f"<div class=card><b style='font-size:22px'>{d.get('near_within_100',0)}</b><br>"
+        f"<span class=muted>neighbours &le;100 km</span></div>"
+        f"<div class=card><b style='font-size:22px'>{d.get('total_global',0)}</b><br>"
+        f"<span class=muted>GMN worldwide</span></div></div>"
+        + verdict
+        + traj_sec +
+        f"<h3>Active neighbours yesterday ({d.get('n_active',0)} of {d.get('n_near',0)} nearby)</h3>"
+        f"<table style='border-collapse:collapse;width:100%;font-size:13px'>"
+        f"<tr style='text-align:left;color:#7c879b'><th>station</th><th>distance</th>"
+        f"<th>meteors triangulated</th></tr>{rows}</table>"
+        f"<p class=muted style='margin-top:10px'>Counts are multi-station <em>trajectory</em> participations "
+        f"from GMN's daily/monthly summaries — each station detects more single-station meteors than shown, so these are a "
+        f"floor. Station codes link to their GMN weblog pages. Refreshed after morning processing.</p>")
+
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, ctype, body, extra=None):
         self.send_response(code)
@@ -1389,39 +1504,7 @@ class H(BaseHTTPRequestHandler):
             return self.page("Scorecard", "<h2>Scorecard</h2><p class=muted>Not generated yet — "
                              "it appears after the first night is processed and GMN publishes daily trajectories.</p>")
         d = _json.load(open(jp))
-        us = d.get("our_count")
-        us_str = "—" if us is None else str(us)
-        rows = ""
-        for n in d.get("neighbours", []):
-            rows += (f"<tr><td><a href='{html.escape(n['url'])}' target=_blank><b>{html.escape(n['code'])}</b></a></td>"
-                     f"<td>{n['dist']:.0f} km</td><td><b>{n['count']}</b></td></tr>")
-        verdict = ""
-        if us == 0 and d.get("near_within_100", 0) > 0:
-            verdict = ("<p style='color:#e8590c'><b>Sensitivity gap</b> — your neighbours caught meteors you "
-                       "missed under the same sky. Tuning (gain / detection threshold / calibration) is the lever.</p>")
-        elif us and us > 0:
-            verdict = "<p style='color:#2f9e44'><b>On the board</b> — you're detecting meteors. 🌠</p>"
-        body = (
-            f"<h2>You vs your neighbours <span class=muted style='font-size:13px'>· night of "
-            f"{html.escape(d.get('our_date') or '?')}</span></h2>"
-            f"<div style='display:flex;gap:16px;flex-wrap:wrap;margin:10px 0'>"
-            f"<div class=card style='border-color:#e23b3b'><b style='font-size:22px'>{us_str}</b><br>"
-            f"<span class=muted>you ({html.escape(d.get('our_code','?'))})</span></div>"
-            f"<div class=card><b style='font-size:22px'>{d.get('near_within_50',0)}</b><br>"
-            f"<span class=muted>neighbours &le;50 km</span></div>"
-            f"<div class=card><b style='font-size:22px'>{d.get('near_within_100',0)}</b><br>"
-            f"<span class=muted>neighbours &le;100 km</span></div>"
-            f"<div class=card><b style='font-size:22px'>{d.get('total_global',0)}</b><br>"
-            f"<span class=muted>GMN worldwide</span></div></div>"
-            + verdict +
-            f"<h3>Active neighbours last night ({d.get('n_active',0)} of {d.get('n_near',0)} nearby)</h3>"
-            f"<table style='border-collapse:collapse;width:100%;font-size:13px'>"
-            f"<tr style='text-align:left;color:#7c879b'><th>station</th><th>distance</th>"
-            f"<th>meteors triangulated</th></tr>{rows}</table>"
-            f"<p class=muted style='margin-top:10px'>Counts are multi-station <em>trajectory</em> participations "
-            f"from GMN's daily summary — each station detects more single-station meteors than shown, so these are a "
-            f"floor. Station codes link to their GMN pages. Refreshed each morning after processing.</p>")
-        self.page("Scorecard", body)
+        self.page("Scorecard", render_scorecard_html(d))
 
     def tonight(self):
         import json as _json, time as _t

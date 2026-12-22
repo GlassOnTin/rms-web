@@ -2,7 +2,7 @@
 Description=Daily RMS neighbours scorecard refresh
 
 [Timer]
-OnCalendar=*-*-* 06:15:00
+OnCalendar=*-*-* 08:30:00
 RandomizedDelaySec=20m
 Persistent=true
 
